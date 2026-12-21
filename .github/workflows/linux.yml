@@ -27,7 +27,7 @@ jobs:
           cp ~/.ssh/devops.pub ~/.ssh/labkeys
           chmod 600 ~/.ssh/labkeys
           stat -c '%a %n' ~/.ssh ~/.ssh/labkeys
-          printf '%s\n' 'ListenAddress 127.0.0.1' 'Port 2222' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'MaxAuthTries 3' 'AuthorizedKeysFile .ssh/labkeys' | sudo tee /tmp/sshd_lab
+          printf '%s\n' 'UsePAM yes' 'ListenAddress 127.0.0.1' 'Port 2222' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'MaxAuthTries 3' 'AuthorizedKeysFile .ssh/labkeys' | sudo tee /tmp/sshd_lab
           sudo /usr/sbin/sshd -t -f /tmp/sshd_lab
           sudo /usr/sbin/sshd -f /tmp/sshd_lab
           sudo /usr/sbin/sshd -T -f /tmp/sshd_lab | grep -E '^(port |permitrootlogin |maxauthtries |passwordauthentication )'
