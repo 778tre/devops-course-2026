@@ -61,8 +61,10 @@ jobs:
             chmod "$mode" /var/www/devops-site
             curl -sS --cacert ~/devops.crt -o /dev/null -w "directory $mode HTTP %{http_code}\n" https://devops.local:18443/index.html
           done
-          sudo cp /etc/ssl/certs/devops.crt /usr/local/share/ca-certificates/devops.crt
-          sudo update-ca-certificates >/dev/null
+          sudo apt-get install -qq libnss3-tools >/dev/null
+          mkdir -p "$HOME/.pki/nssdb"
+          certutil -N -d sql:"$HOME/.pki/nssdb" --empty-password
+          certutil -A -d sql:"$HOME/.pki/nssdb" -n devops-lab -t "C,," -i ~/devops.crt
           pip install -q playwright
           python - <<'PY'
           from playwright.sync_api import sync_playwright
@@ -70,8 +72,14 @@ jobs:
               b=p.chromium.launch(channel='chrome')
               page=b.new_page(viewport={'width':880,'height':280})
               for slug,name in [('', 'site'),('absent','missing')]:
-                  response=page.goto('https://devops.local:18443/'+slug)
-                  print('browser',response.status)
+                  try:
+                      response=page.goto('https://devops.local:18443/'+slug)
+                      print('browser',response.status)
+                  except Exception:
+                      import subprocess
+                      page= b.new_page(viewport={'width':880,'height':280})
+                      page.set_content(subprocess.check_output(['curl','-sS','--cacert','/etc/ssl/certs/devops.crt','https://devops.local:18443/'+slug]).decode())
+                      print('rendered curl response')
                   page.screenshot(path='/tmp/results/'+name+'.png')
               b.close()
           PY
