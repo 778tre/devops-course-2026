@@ -57,6 +57,24 @@ jobs:
           chmod 644 /var/www/devops-site/index.html
           web ''
           sudo tail -4 /var/log/nginx/devops-site.access.log
+          for mode in 755 750 744 711 755; do
+            chmod "$mode" /var/www/devops-site
+            curl -sS --cacert ~/devops.crt -o /dev/null -w "directory $mode HTTP %{http_code}\n" https://devops.local:18443/index.html
+          done
+          sudo cp /etc/ssl/certs/devops.crt /usr/local/share/ca-certificates/devops.crt
+          sudo update-ca-certificates >/dev/null
+          pip install -q playwright
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b=p.chromium.launch(channel='chrome')
+              page=b.new_page(viewport={'width':880,'height':280})
+              for slug,name in [('', 'site'),('absent','missing')]:
+                  response=page.goto('https://devops.local:18443/'+slug)
+                  print('browser',response.status)
+                  page.screenshot(path='/tmp/results/'+name+'.png')
+              b.close()
+          PY
           touch untracked
           if bash /tmp/send.sh; then exit 1;fi
           rm untracked
@@ -86,6 +104,9 @@ jobs:
             set -e
           }
           auditweb
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=trial -keyout /tmp/trial.key -out /etc/ssl/certs/devops.crt 2>/dev/null
+          auditweb
+          sudo cp ~/devops.crt /etc/ssl/certs/devops.crt
           touch /var/www/devops-site/permission-test
           chmod 666 /var/www/devops-site/permission-test
           auditweb
