@@ -1,0 +1,90 @@
+name: Linux and Docker lab
+on:
+  push:
+    branches: [feature/docker]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify isolated environment
+        run: |
+          set -eo pipefail
+          mkdir /tmp/results
+          exec > >(tee /tmp/results/output.txt) 2>&1
+          sudo apt-get update -qq
+          sudo apt-get install -qq nginx openssh-server rsync >/dev/null
+          echo '127.0.0.1 devops.local' | sudo tee -a /etc/hosts
+          sudo mkdir -p /run/sshd /var/www/devops-site
+          sudo chown "$USER" /var/www/devops-site
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/devops
+          cp ~/.ssh/devops.pub ~/.ssh/labkeys
+          chmod 600 ~/.ssh/labkeys
+          stat -c '%a %n' ~/.ssh ~/.ssh/labkeys
+          printf '%s\n' 'ListenAddress 127.0.0.1' 'Port 2222' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'MaxAuthTries 3' 'AuthorizedKeysFile .ssh/labkeys' | sudo tee /tmp/sshd_lab
+          sudo /usr/sbin/sshd -t -f /tmp/sshd_lab
+          sudo /usr/sbin/sshd -f /tmp/sshd_lab
+          sudo /usr/sbin/sshd -T -f /tmp/sshd_lab | grep -E '^(port |permitrootlogin |maxauthtries |passwordauthentication )'
+          printf '[devops.local]:2222 %s\n' "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" >> ~/.ssh/known_hosts
+          printf 'Host devops devops.local\n HostName devops.local\n Port 2222\n IdentityFile ~/.ssh/devops\n IdentitiesOnly yes\n BatchMode yes\n' > ~/.ssh/config
+          ssh devops 'hostname -f; whoami; ip -brief address show lo'
+          ssh devops.local 'ss -lnt | grep 2222'
+          ssh -v -o PubkeyAuthentication=no devops true 2>&1 | grep -E 'Authentications that can continue|Permission denied' || true
+          sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout /etc/ssl/private/devops.key -out /etc/ssl/certs/devops.crt -subj /CN=devops.local -addext subjectAltName=DNS:devops.local 2>/dev/null
+          cp /etc/ssl/certs/devops.crt ~/devops.crt
+          openssl x509 -in ~/devops.crt -noout -ext subjectAltName
+          sudo cp nginx/devops-site.conf /etc/nginx/conf.d/devops.conf
+          sudo nginx -t
+          sudo systemctl restart nginx
+          bash scripts/deploy.sh --dry-run
+          bash scripts/deploy.sh
+          function web(){ curl -sS --cacert ~/devops.crt -w ' HTTP %{http_code}\n' "https://devops.local/$1"; }
+          curl -sI http://devops.local/
+          web ''
+          web missing
+          chmod 600 /var/www/devops-site/index.html
+          web ''
+          sudo tail -2 /var/log/nginx/devops-site.error.log
+          chmod 644 /var/www/devops-site/index.html
+          web ''
+          sudo tail -4 /var/log/nginx/devops-site.access.log
+          touch untracked
+          if bash scripts/deploy.sh; then exit 1;fi
+          rm untracked
+          mv site/index.html /tmp/lab-index
+          if bash scripts/deploy.sh; then exit 1;fi
+          mv /tmp/lab-index site/index.html
+          cd app
+          umask 077
+          printf 'POSTGRES_USER=app\nPOSTGRES_DB=app\nDB_HOST=db\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 18)" > .env
+          docker compose up --build -d --wait > /tmp/build 2>&1 || { tail -20 /tmp/build;exit 1; }
+          function checkapp(){
+            curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:5000/health
+            web app/
+          }
+          checkapp
+          docker compose ps
+          docker compose exec -T app id
+          docker compose exec -T db psql -U app -d app -c 'select count(*) from visits'
+          docker compose down
+          docker volume ls
+          docker compose up -d --wait
+          checkapp
+          docker compose stop app
+          web app/
+          web ''
+          docker compose start app
+          checkapp
+          docker compose exec -T db psql -U app -d app -c 'select count(*) from visits'
+          sudo tail -5 /var/log/nginx/devops-site.access.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-check
+          path: /tmp/results/
