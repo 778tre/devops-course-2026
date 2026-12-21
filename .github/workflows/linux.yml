@@ -107,7 +107,7 @@ jobs:
           mv ~/devops.crt ~/devops.tmp; attempt; mv ~/devops.tmp ~/devops.crt
           function auditweb(){
             set +e
-            source <(sed -n '1,/^echo .\[1\]/p' scripts/audit.sh; sed -n '/^echo .\[4\]/,$p' scripts/audit.sh)
+            WEB_ONLY=1 source <(sed -n '1,/^echo .\[1\]/p' scripts/audit.sh; sed -n '/^echo .\[4\]/,$p' scripts/audit.sh)
             echo "audit exit=$?"
             set -e
           }
@@ -143,6 +143,8 @@ jobs:
           checkapp
           docker compose ps
           docker compose exec -T app id
+          export APP_ENV="$PWD/.env"
+          source <(sed -n '1,/^echo .\[1\]/p' ../scripts/audit.sh;sed -n '/^if .*WEB_ONLY/,$p' ../scripts/audit.sh)
           docker compose exec -T db psql -U app -d app -c 'select count(*) from visits'
           docker compose down
           docker volume ls
