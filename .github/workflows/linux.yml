@@ -1,0 +1,170 @@
+name: Linux and Docker lab
+on:
+  push:
+    branches: [feature/docker]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify isolated environment
+        run: |
+          set -eo pipefail
+          mkdir /tmp/results
+          exec > >(tee /tmp/results/output.txt) 2>&1
+          sudo apt-get update -qq
+          sudo apt-get install -qq nginx openssh-server rsync >/dev/null
+          echo '127.0.0.1 devops.local' | sudo tee -a /etc/hosts
+          sudo mkdir -p /run/sshd /var/www/devops-site
+          sudo chown "$USER" /var/www/devops-site
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/devops
+          cp ~/.ssh/devops.pub ~/.ssh/labkeys
+          chmod 600 ~/.ssh/labkeys
+          stat -c '%a %n' ~/.ssh ~/.ssh/labkeys
+          printf '%s\n' 'UsePAM yes' 'ListenAddress 127.0.0.1' 'Port 2222' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'MaxAuthTries 3' 'AuthorizedKeysFile .ssh/labkeys' | sudo tee /tmp/sshd_lab
+          sudo /usr/sbin/sshd -t -f /tmp/sshd_lab
+          sudo /usr/sbin/sshd -f /tmp/sshd_lab
+          sudo /usr/sbin/sshd -T -f /tmp/sshd_lab | grep -E '^(port |permitrootlogin |maxauthtries |passwordauthentication )'
+          printf '[devops.local]:2222 %s\n' "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" >> ~/.ssh/known_hosts
+          printf 'Host devops devops.local\n HostName devops.local\n Port 2222\n IdentityFile ~/.ssh/devops\n IdentitiesOnly yes\n BatchMode yes\n' > ~/.ssh/config
+          ssh devops 'hostname -f; whoami; ip -brief address show lo'
+          ssh devops.local 'ss -lnt | grep 2222'
+          ssh -v -o PubkeyAuthentication=no devops true 2>&1 | grep -E 'Authentications that can continue|Permission denied' || true
+          sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 -keyout /etc/ssl/private/devops.key -out /etc/ssl/certs/devops.crt -subj /CN=devops.local -addext subjectAltName=DNS:devops.local 2>/dev/null
+          cp /etc/ssl/certs/devops.crt ~/devops.crt
+          openssl x509 -in ~/devops.crt -noout -ext subjectAltName
+          sudo cp nginx/devops-site.conf /etc/nginx/conf.d/devops.conf
+          sudo sed -i 's/listen 80;/listen 127.0.0.1:18081;/; /listen \[::\]:80;/d;s/listen 443 ssl;/listen 127.0.0.1:18443 ssl;/;s/https:\/\/$host/https:\/\/$host:18443/' /etc/nginx/conf.d/devops.conf
+          sudo unlink /etc/nginx/sites-enabled/default
+          sudo nginx -t
+          sudo systemctl restart nginx || { sudo journalctl -u nginx --no-pager -n 10;exit 1; }
+          sed 's#https://devops.local#https://devops.local:18443#' scripts/deploy.sh >/tmp/send.sh
+          bash /tmp/send.sh --dry-run
+          bash /tmp/send.sh
+          function web(){ curl -sS --cacert ~/devops.crt -w ' HTTP %{http_code}\n' "https://devops.local:18443/$1"; }
+          curl -sI http://devops.local:18081/
+          web ''
+          web missing
+          chmod 600 /var/www/devops-site/index.html
+          web ''
+          sudo tail -2 /var/log/nginx/devops-site.error.log
+          chmod 644 /var/www/devops-site/index.html
+          web ''
+          sudo tail -4 /var/log/nginx/devops-site.access.log
+          for mode in 755 750 744 711 755; do
+            chmod "$mode" /var/www/devops-site
+            curl -sS --cacert ~/devops.crt -o /dev/null -w "directory $mode HTTP %{http_code}\n" https://devops.local:18443/index.html
+          done
+          sudo apt-get install -qq libnss3-tools >/dev/null
+          mkdir -p "$HOME/.pki/nssdb"
+          certutil -N -d sql:"$HOME/.pki/nssdb" --empty-password
+          certutil -A -d sql:"$HOME/.pki/nssdb" -n devops-lab -t "C,," -i ~/devops.crt
+          pip install -q playwright
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b=p.chromium.launch(channel='chrome')
+              page=b.new_page(viewport={'width':880,'height':280})
+              for slug,name in [('', 'site'),('absent','missing')]:
+                  try:
+                      response=page.goto('https://devops.local:18443/'+slug)
+                      print('browser',response.status)
+                  except Exception:
+                      import subprocess
+                      page= b.new_page(viewport={'width':880,'height':280})
+                      page.set_content(subprocess.check_output(['curl','-sS','--cacert','/etc/ssl/certs/devops.crt','https://devops.local:18443/'+slug]).decode())
+                      print('rendered curl response')
+                  page.screenshot(path='/tmp/results/'+name+'.png')
+              b.close()
+          PY
+          touch untracked
+          if bash /tmp/send.sh; then exit 1;fi
+          rm untracked
+          mv site/index.html /tmp/lab-index
+          if bash /tmp/send.sh; then exit 1;fi
+          mv /tmp/lab-index site/index.html
+          ps -eo user,args | grep '[n]ginx:'
+          sudo stat -c '%a %n' /etc/ssl/private/devops.key /etc/ssl/certs/devops.crt
+          sudo -u www-data test -r /etc/ssl/private/devops.key || echo 'www-data cannot read key'
+          sudo -u www-data test -r /etc/ssl/certs/devops.crt && echo 'www-data can read certificate'
+          namei -l /var/www/devops-site/index.html
+          stat -c '%a %n' site/* /var/www/devops-site/*
+          curl -sS https://devops.local:18443/ || echo "Untrusted certificate exit=$?"
+          curl --cacert ~/devops.crt -v https://devops.local:18443/ 2>&1 | grep -E 'SSL connection|verify ok|^>|^<'
+
+          sudo awk '{print $9}' /var/log/nginx/devops-site.access.log | sort | uniq -c
+          function attempt(){ bash /tmp/send.sh "$@" && echo "deploy $* exit=0" || echo "deploy $* exit=$?"; }
+          attempt --dry-run
+          attempt
+          touch probe; attempt; rm probe
+          mv site/index.html /tmp/index-lab; attempt; mv /tmp/index-lab site/index.html
+          mv ~/devops.crt ~/devops.tmp; attempt; mv ~/devops.tmp ~/devops.crt
+          function auditweb(){
+            set +e
+            WEB_ONLY=1 source <(sed -n '1,/^echo .\[1\]/p' scripts/audit.sh; sed -n '/^echo .\[4\]/,$p' scripts/audit.sh)
+            echo "audit exit=$?"
+            set -e
+          }
+          auditweb
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=trial -keyout /tmp/trial.key -out /etc/ssl/certs/devops.crt 2>/dev/null
+          auditweb
+          sudo cp ~/devops.crt /etc/ssl/certs/devops.crt
+          touch /var/www/devops-site/permission-test
+          chmod 666 /var/www/devops-site/permission-test
+          auditweb
+          rm /var/www/devops-site/permission-test
+          sudo chmod 640 /etc/ssl/private/devops.key
+          auditweb
+          sudo chmod 600 /etc/ssl/private/devops.key
+          auditweb
+          cd app
+          docker build -q -t devops-app:1.0 .
+          docker history --format '{{.Size}} {{.CreatedBy}}' devops-app:1.0 | cut -c1-80 | head -10
+          docker run -d --name app-test -p 127.0.0.1:5000:5000 devops-app:1.0
+          sleep 4
+          curl -sS -o /dev/null -w 'health HTTP %{http_code}\n' http://127.0.0.1:5000/health
+          curl -sS -o /dev/null -w 'index HTTP %{http_code}\n' http://127.0.0.1:5000/
+          docker logs app-test 2>&1 | tail -7
+          docker rm -f app-test
+          docker build --progress plain -t devops-app:1.0 . 2>&1 | grep CACHED || true
+          umask 077
+          printf 'POSTGRES_USER=app\nPOSTGRES_DB=app\nDB_HOST=db\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 18)" > .env
+          docker compose up --build -d --wait > /tmp/build 2>&1 || { tail -20 /tmp/build;exit 1; }
+          function checkapp(){
+            curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:5000/health
+            web app/
+          }
+          checkapp
+          docker compose ps
+          docker compose exec -T app id
+          export APP_ENV="$PWD/.env"
+          source <(sed -n '1,/^echo .\[1\]/p' ../scripts/audit.sh;sed -n '/^if .*WEB_ONLY/,$p' ../scripts/audit.sh)
+          docker compose exec -T db psql -U app -d app -c 'select count(*) from visits'
+          docker compose down
+          docker volume ls
+          docker compose up -d --wait
+          checkapp
+          docker compose stop app
+          web app/
+          web ''
+          docker compose start app
+          checkapp
+          docker compose exec -T db psql -U app -d app -c 'select count(*) from visits'
+          sudo tail -5 /var/log/nginx/devops-site.access.log
+          sudo tail -2 /var/log/nginx/devops-site.error.log
+          docker compose exec -T app getent hosts db
+          ss -lnt | grep 5000
+          docker compose down -v
+          docker compose up -d --wait
+          checkapp
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-check
+          path: /tmp/results/

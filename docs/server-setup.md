@@ -7,3 +7,6 @@ Ubuntu Server 24.04.5, VirtualBox. Адрес в сети host-only — 192.168.
 
 ## Веб-сервер
 Конфигурация nginx/devops-site.conf перенаправляет HTTP на HTTPS. Корневой каталог /var/www/devops-site принадлежит пользователю развёртывания. Права каталогов 755 и файлов 644 позволяют Nginx читать страницы. Перед отправкой проверьте scripts/deploy.sh --dry-run. Сертификат с SAN для devops.local нужен в ~/devops.crt. Вызов без параметров синхронизирует каталог, в том числе удаляет на сервере лишние файлы.
+
+## Контейнеры
+В app создайте локальный .env с POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD и DB_HOST=db. Права файла 600. Запуск — docker compose up -d --build. Код работает от app, PostgreSQL доступен в сети backend. Данные находятся в томе db_data. Префикс /app/ снимается перед запросом к 127.0.0.1:5000.
