@@ -1,0 +1,20 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Проверка номера</title>
+<style>
+body{background:#eaf2f5;color:#102f43;font:18px Arial;margin:0;display:grid;place-items:center;min-height:100vh}
+main{background:white;border-radius:20px;padding:40px;width:min(540px,76vw);box-shadow:0 12px 45px #10304414}
+small{color:#007468;letter-spacing:2px;font-weight:bold}h1{margin:14px 0 28px}input,button{box-sizing:border-box;padding:14px;font:inherit;border-radius:8px}
+input{width:100%;border:1px solid #80949b;margin:10px 0 16px}button{background:#006b61;border:0;color:white;cursor:pointer}
+output{display:block;margin-top:20px;color:#006b61;font-weight:bold}output.error{color:#aa2e16}
+</style><main><small>DEVOPS / 01</small><h1>Проверка номера</h1>
+<form><label>Телефон<input type="tel" placeholder="+7 (900) 000-00-00"></label><button>Проверить</button>
+<output aria-live="polite"></output></form></main>
+<script src="phone.js"></script><script>
+const field = document.querySelector("input"), result = document.querySelector("output");
+field.oninput = () => result.value = "";
+document.querySelector("form").onsubmit = event => {
+  event.preventDefault();
+  try { result.value = "Результат: " + normalizePhone(field.value); result.className = ""; }
+  catch (error) { result.value = error.message; result.className = "error"; }
+};
+</script></html>
