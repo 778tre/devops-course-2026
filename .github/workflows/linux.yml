@@ -40,12 +40,15 @@ jobs:
           cp /etc/ssl/certs/devops.crt ~/devops.crt
           openssl x509 -in ~/devops.crt -noout -ext subjectAltName
           sudo cp nginx/devops-site.conf /etc/nginx/conf.d/devops.conf
+          sudo sed -i 's/listen 80;/listen 127.0.0.1:18081;/; /listen \[::\]:80;/d;s/listen 443 ssl;/listen 127.0.0.1:18443 ssl;/;s/https:\/\/$host/https:\/\/$host:18443/' /etc/nginx/conf.d/devops.conf
+          sudo unlink /etc/nginx/sites-enabled/default
           sudo nginx -t
-          sudo systemctl restart nginx
-          bash scripts/deploy.sh --dry-run
-          bash scripts/deploy.sh
-          function web(){ curl -sS --cacert ~/devops.crt -w ' HTTP %{http_code}\n' "https://devops.local/$1"; }
-          curl -sI http://devops.local/
+          sudo systemctl restart nginx || { sudo journalctl -u nginx --no-pager -n 10;exit 1; }
+          sed 's#https://devops.local#https://devops.local:18443#' scripts/deploy.sh >/tmp/send.sh
+          bash /tmp/send.sh --dry-run
+          bash /tmp/send.sh
+          function web(){ curl -sS --cacert ~/devops.crt -w ' HTTP %{http_code}\n' "https://devops.local:18443/$1"; }
+          curl -sI http://devops.local:18081/
           web ''
           web missing
           chmod 600 /var/www/devops-site/index.html
@@ -55,10 +58,10 @@ jobs:
           web ''
           sudo tail -4 /var/log/nginx/devops-site.access.log
           touch untracked
-          if bash scripts/deploy.sh; then exit 1;fi
+          if bash /tmp/send.sh; then exit 1;fi
           rm untracked
           mv site/index.html /tmp/lab-index
-          if bash scripts/deploy.sh; then exit 1;fi
+          if bash /tmp/send.sh; then exit 1;fi
           mv /tmp/lab-index site/index.html
           cd app
           umask 077
