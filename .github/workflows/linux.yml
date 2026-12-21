@@ -63,7 +63,47 @@ jobs:
           mv site/index.html /tmp/lab-index
           if bash /tmp/send.sh; then exit 1;fi
           mv /tmp/lab-index site/index.html
+          ps -eo user,args | grep '[n]ginx:'
+          sudo stat -c '%a %n' /etc/ssl/private/devops.key /etc/ssl/certs/devops.crt
+          sudo -u www-data test -r /etc/ssl/private/devops.key || echo 'www-data cannot read key'
+          sudo -u www-data test -r /etc/ssl/certs/devops.crt && echo 'www-data can read certificate'
+          namei -l /var/www/devops-site/index.html
+          stat -c '%a %n' site/* /var/www/devops-site/*
+          curl -sS https://devops.local:18443/ || echo "Untrusted certificate exit=$?"
+          curl --cacert ~/devops.crt -v https://devops.local:18443/ 2>&1 | grep -E 'SSL connection|verify ok|^>|^<'
+
+          sudo awk '{print $9}' /var/log/nginx/devops-site.access.log | sort | uniq -c
+          function attempt(){ bash /tmp/send.sh "$@" && echo "deploy $* exit=0" || echo "deploy $* exit=$?"; }
+          attempt --dry-run
+          attempt
+          touch probe; attempt; rm probe
+          mv site/index.html /tmp/index-lab; attempt; mv /tmp/index-lab site/index.html
+          mv ~/devops.crt ~/devops.tmp; attempt; mv ~/devops.tmp ~/devops.crt
+          function auditweb(){
+            set +e
+            source <(sed -n '1,/^echo .\[1\]/p' scripts/audit.sh; sed -n '/^echo .\[4\]/,$p' scripts/audit.sh)
+            echo "audit exit=$?"
+            set -e
+          }
+          auditweb
+          touch /var/www/devops-site/permission-test
+          chmod 666 /var/www/devops-site/permission-test
+          auditweb
+          rm /var/www/devops-site/permission-test
+          sudo chmod 640 /etc/ssl/private/devops.key
+          auditweb
+          sudo chmod 600 /etc/ssl/private/devops.key
+          auditweb
           cd app
+          docker build -q -t devops-app:1.0 .
+          docker history --format '{{.Size}} {{.CreatedBy}}' devops-app:1.0 | cut -c1-80 | head -10
+          docker run -d --name app-test -p 127.0.0.1:5000:5000 devops-app:1.0
+          sleep 4
+          curl -sS -o /dev/null -w 'health HTTP %{http_code}\n' http://127.0.0.1:5000/health
+          curl -sS -o /dev/null -w 'index HTTP %{http_code}\n' http://127.0.0.1:5000/
+          docker logs app-test 2>&1 | tail -7
+          docker rm -f app-test
+          docker build --progress plain -t devops-app:1.0 . 2>&1 | grep CACHED || true
           umask 077
           printf 'POSTGRES_USER=app\nPOSTGRES_DB=app\nDB_HOST=db\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 18)" > .env
           docker compose up --build -d --wait > /tmp/build 2>&1 || { tail -20 /tmp/build;exit 1; }
@@ -86,6 +126,12 @@ jobs:
           checkapp
           docker compose exec -T db psql -U app -d app -c 'select count(*) from visits'
           sudo tail -5 /var/log/nginx/devops-site.access.log
+          sudo tail -2 /var/log/nginx/devops-site.error.log
+          docker compose exec -T app getent hosts db
+          ss -lnt | grep 5000
+          docker compose down -v
+          docker compose up -d --wait
+          checkapp
       - uses: actions/upload-artifact@v4
         if: always()
         with:
