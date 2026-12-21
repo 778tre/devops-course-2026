@@ -1,0 +1,45 @@
+name: Ansible service checks
+on:
+  push:
+    branches: [feature/ansible]
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -eo pipefail
+          cd ansible
+          mkdir ../out
+          exec > >(tee ../out/deploy.txt) 2>&1
+          sudo apt-get update -qq
+          sudo apt-get install -qq python3-requests nginx >/dev/null
+          sudo useradd -m devops
+          pip install -q ansible-core==2.17.14
+          ansible-galaxy collection install -r requirements.yml
+          ansible-playbook site.yml --syntax-check
+          function play(){ ansible-playbook -i localhost, validation.yml -e ansible_python_interpreter=/usr/bin/python3 "$@"; }
+          play
+          curl -fsS http://127.0.0.1/health
+          play
+          docker stop devops-ci-app
+          curl -s -o /dev/null -w 'stopped HTTP %{http_code}\n' http://127.0.0.1/health
+          play
+          before=$(docker inspect -f '{{.Id}}' devops-ci-app)
+          if play -e app_tag=nonexistent-devops-pr11;then exit 1;fi
+          test "$before" = "$(docker inspect -f '{{.Id}}' devops-ci-app)"
+          echo "Container unchanged: $before"
+          curl -fsS http://127.0.0.1/health
+          play
+          ss -lnt | grep 5001
+          docker inspect --format '{{.Config.User}} {{.Config.Image}}' devops-ci-app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ansible-lab
+          path: out/
