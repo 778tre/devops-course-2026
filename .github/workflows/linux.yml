@@ -68,7 +68,7 @@ jobs:
           printf 'POSTGRES_USER=app\nPOSTGRES_DB=app\nDB_HOST=db\nPOSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 18)" > .env
           docker compose up --build -d --wait > /tmp/build 2>&1 || { tail -20 /tmp/build;exit 1; }
           function checkapp(){
-            curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:5000/health
+            curl -fsS --retry 10 --retry-all-errors --retry-delay 2 http://127.0.0.1:5000/health
             web app/
           }
           checkapp
