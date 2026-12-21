@@ -1,0 +1,66 @@
+name: Monitoring lab
+on:
+  push:
+    branches: [feature/monitoring]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: monitoring
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Monitor
+        run: |
+          set -eo pipefail
+          mkdir out
+          exec > >(tee out/run.txt) 2>&1
+          sudo mkdir -p /dev/disk
+          if [ ! -e /dev/kmsg ]; then sed -i '/^    devices:/,+1d' compose.yml; fi
+          docker compose up -d
+          pip install -q playwright
+          sleep 40
+          docker compose ps
+          ss -lnt | grep -E ':(3000|9100|9090|18080) '
+          curl -fsSu admin:admin -H 'Content-Type: application/json' -d "$(jq '{dashboard:.,overwrite:true}' dashboard.json)" http://127.0.0.1:3000/api/dashboards/db
+          function metric() { curl -fsSG --data-urlencode "query=$1" http://127.0.0.1:9090/api/v1/query | jq -r '.data.result[]|[(.metric.name//.metric.job//"total"),.value[1]]|@tsv'; }
+          metric up
+          docker compose exec -T -d demo python -c 'import time; buf=bytearray(64*1024*1024);end=time.monotonic()+120
+          while time.monotonic()<end: pass'
+          sleep 65
+          docker stats --no-stream monitoring-demo
+          jq -r '.panels[].targets[0].expr' dashboard.json | while read q; do echo "$q"; metric "$q"; done
+          sleep 70
+          docker compose stop cadvisor
+          sleep 40
+          metric up
+          docker compose start cadvisor
+          sleep 55
+          metric up
+          docker compose down
+          docker compose up -d
+          sleep 50
+          metric up
+          curl -fsSu admin:admin http://127.0.0.1:3000/api/dashboards/uid/lab14 | jq .dashboard.title
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b=p.chromium.launch(channel='chrome')
+              c=b.new_context(viewport={'width':1500,'height':1200})
+              r=c.request.post('http://127.0.0.1:3000/login',data={'user':'admin','password':'admin'})
+              page=c.new_page()
+              page.goto('http://127.0.0.1:3000/d/lab14/lab?from=now-10m&to=now&kiosk')
+              page.wait_for_timeout(10000)
+              page.screenshot(path='out/dashboard.png')
+              b.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measurement
+          path: monitoring/out/
