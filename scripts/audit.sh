@@ -26,5 +26,12 @@ openssl x509 -in /etc/ssl/certs/devops.crt -noout -checkend 2592000 >/dev/null
 check certificate 0 "$?"
 check writable none "$(find /var/www/devops-site -perm -o+w -print -quit | grep -q . && echo yes || echo none)"
 check key 600 "$(sudo stat -c '%a' /etc/ssl/private/devops.key)"
+if [[ "${WEB_ONLY:-0}" != 1 ]]; then
+echo '[5] Docker'
+check docker active "$(systemctl is-active docker)"
+check postgres healthy "$(sudo docker inspect -f '{{.State.Health.Status}}' app-db-1)"
+check exposed_ports 0 "$(ss -H -ltn | awk '$4~/:(5000|5432)$/ && $4 !~ /^127[.]0[.]0[.]1:/ {n++} END{print n+0}')"
+check app.env 600 "$(stat -c '%a' "${APP_ENV:-$HOME/app/.env}")"
+fi
 echo "PASS=$PASS FAIL=$FAIL"
 [[ $FAIL == 0 ]]
